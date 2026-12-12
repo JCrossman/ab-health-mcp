@@ -10,13 +10,14 @@
  */
 
 import puppeteer, { type Page, type HTTPResponse } from 'puppeteer-core';
-import { CookieJar, Cookie } from 'tough-cookie';
+import type { CookieJar } from 'tough-cookie';
 import { rm, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { logger } from '../utils/logger.js';
 import { AuthRequiredError, SessionExpiredError } from '../utils/errors.js';
-import { isMyChartHome, MYCHART_BASE, MYCHART_HOME, selectMyChartToken } from './mychart-session.js';
+import { fetchMyChartToken, isMyChartHome, MYCHART_BASE, MYCHART_HOME } from './mychart-session.js';
+import { browserCookiesToJar, describeCookies, type BrowserCookie } from './browser-cookies.js';
 
 const MHR_BASE = 'https://myhealthrecords.alberta.ca';
 const MYCHART_SAML_URL = `${MYCHART_BASE}/MyChartPRD/Authentication/Saml/Login?idp=MADI&forceAuthn=False`;
@@ -122,30 +123,13 @@ export function observeSsoLogin(page: Pick<Page, 'on' | 'off'>): { wait: () => P
 /**
  * Extract cookies from a Puppeteer page and load into a tough-cookie jar.
  */
-async function extractCookiesIntoJar(page: Page, urls: string[]): Promise<{ jar: CookieJar; cookies: Awaited<ReturnType<Page['cookies']>> }> {
-  const browserCookies = await page.cookies(...urls);
-  const jar = new CookieJar();
-
-  for (const bc of browserCookies) {
-    const tough = new Cookie({
-      key: bc.name,
-      value: bc.value,
-      domain: bc.domain,
-      path: bc.path,
-      secure: bc.secure,
-      httpOnly: bc.httpOnly,
-      expires: bc.expires > 0 ? new Date(bc.expires * 1000) : 'Infinity',
-      sameSite: bc.sameSite === 'None' ? 'none' : bc.sameSite?.toLowerCase() as 'lax' | 'strict' | undefined,
-    });
-    const cookieUrl = `https://${bc.domain.replace(/^\./, '')}${bc.path}`;
-    try {
-      await jar.setCookie(tough, cookieUrl);
-    } catch {
-      logger.warn('A browser cookie could not be used for the health portal session.');
-    }
+async function extractCookiesIntoJar(page: Page, urls: string[]): Promise<{ jar: CookieJar; cookies: BrowserCookie[] }> {
+  const cookies: BrowserCookie[] = await page.cookies(...urls);
+  const { jar, dropped } = await browserCookiesToJar(cookies);
+  if (dropped.length > 0) {
+    logger.warn(`${dropped.length} of ${cookies.length} browser cookies could not be copied for the health portal session: ${dropped.join(', ')}`);
   }
-
-  return { jar, cookies: browserCookies };
+  return { jar, cookies };
 }
 
 /**
@@ -271,22 +255,36 @@ async function runBrowserAuth(usePersistentProfile: boolean): Promise<Authentica
 
     let myChartJar: CookieJar | undefined;
     let myChartCsrfToken: string | undefined;
+    let myChartBrowserReady = true;
     logger.info('Establishing MyChart session...');
     try {
       await page.goto(MYCHART_SAML_URL, { waitUntil: 'networkidle2', timeout: 30_000 });
       await page.goto(MYCHART_HOME, { waitUntil: 'networkidle2', timeout: 30_000 });
       if (!isMyChartHome(page.url())) throw new SessionExpiredError();
       await page.waitForSelector('input[type="hidden"][name="__RequestVerificationToken"]', { timeout: 20_000 });
-      const tokens = await page.$$eval('input[name="__RequestVerificationToken"]', inputs =>
-        inputs.filter((input): input is HTMLInputElement => input instanceof HTMLInputElement && input.type === 'hidden')
-          .map(input => input.value));
-      myChartCsrfToken = selectMyChartToken(tokens);
-      ({ jar: myChartJar } = await extractCookiesIntoJar(page, [`${MYCHART_BASE}/MyChartPRD/`]));
-      logger.info('MyChart session established');
+      logger.info('MyChart Home loaded in the sign-in browser');
     } catch {
-      myChartCsrfToken = undefined;
-      myChartJar = undefined;
-      logger.warn('MyChart did not connect. My Health Records sign-in will continue.');
+      myChartBrowserReady = false;
+      logger.warn('MyChart did not load in the sign-in browser. My Health Records sign-in will continue.');
+    }
+
+    // The MCP tools call MyChart from Node, not from the browser. Prove the
+    // copied cookies work there, and take the CSRF token from that same
+    // request, before reporting MyChart as connected.
+    if (myChartBrowserReady) {
+      let cookies: BrowserCookie[] = [];
+      try {
+        let jar: CookieJar;
+        ({ jar, cookies } = await extractCookiesIntoJar(page, [`${MYCHART_BASE}/MyChartPRD/`]));
+        myChartCsrfToken = await fetchMyChartToken(jar);
+        myChartJar = jar;
+        logger.info('MyChart session established and verified outside the browser');
+      } catch (error) {
+        myChartCsrfToken = undefined;
+        myChartJar = undefined;
+        logger.warn(`MyChart loaded in the browser but its session did not work outside it (${error instanceof Error ? error.name : 'unknown error'}). My Health Records sign-in will continue.`);
+        logger.warn(`MyChart browser cookies (names and flags only): ${describeCookies(cookies) || 'none'}`);
+      }
     }
 
     await sleep(1000);

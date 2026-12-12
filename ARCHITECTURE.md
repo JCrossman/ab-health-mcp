@@ -50,7 +50,7 @@ MCP server that provides a passthrough API to Alberta's My Health Records portal
   - v2 format: MHR cookie jar + MyChart cookie jar + CSRF token (backward compatible with v1)
 - **Browser Profile:** Persistent at `~/.mhr-records/browser-profile`
 - **MHR requests:** Medications, labs, and imaging resolve their control mappings from authenticated CMS metadata. Mappings are per-view and reused within a client instance, never fixed deployment IDs.
-- **MyChart Auth:** `__RequestVerificationToken` from the authenticated Home page. DOM capture is used at sign-in; `parse5` handles HTML refresh. Cookie/token changes persist together in desktop sessions.
+- **MyChart Auth:** `__RequestVerificationToken` from the authenticated Home page. At sign-in the browser must reach Home, then the copied cookie jar is verified from Node and the token is read from that Node response (`parse5`), the same path used for refresh. Cookie/token changes persist together in desktop sessions.
 - **Failure handling:** Unsupported/incomplete responses are errors, not empty records. Overviews retain successful sections and identify failed sections with `null`, structured errors, and `partial: true`.
 - **Execution isolation:** Server construction explicitly selects stdio or remote mode. Only stdio may load local sessions; HTTP requires authorization on every request and supplies request-scoped cookies. Missing context is an error, never a desktop fallback.
 
