@@ -28,8 +28,11 @@ The flow navigates directly to the Alberta SSO login page, then establishes MyCh
    → GET myahsconnect.albertahealthservices.ca/MyChartPRD/Authentication/Saml/Login?idp=MADI&forceAuthn=False
    → SAML chain uses SSO cookies to auto-authenticate
    → Navigate to the authenticated /MyChartPRD/Home page
-   → Read the named hidden __RequestVerificationToken input
-   → Capture the MyChart cookie jar and token together
+   → Wait for the named hidden __RequestVerificationToken input (browser reached Home)
+   → Copy the MyChart cookies into a Node cookie jar (leading-dot domains canonicalized,
+     host-only and __Host- cookies kept host-only)
+   → From Node, GET /MyChartPRD/Home with that jar and read the token from the response;
+     MyChart is reported connected only if this succeeds
 
 3. Navigate to MHR to establish its session:
    → GET myhealthrecords.alberta.ca
