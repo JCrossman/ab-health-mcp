@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.release.outputs.publish }}
+      github_release: ${{ steps.github_release.outputs.missing }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,8 +78,25 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `publish=${publish}\n`);
           NODE
 
+      # myaihealth.ca and GitHub releases must offer the same version: Grove and other clients update
+      # from GitHub. A version already on the site (e.g. deployed with scripts/deploy.js) still gets
+      # its GitHub release here.
+      - name: Check GitHub release for this version
+        id: github_release
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "GitHub has no v$version release yet."
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload build artifacts
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.release.outputs.publish == 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (steps.release.outputs.publish == 'true' || steps.github_release.outputs.missing == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: build
@@ -170,6 +188,36 @@ jobs:
           api_location: api
           skip_app_build: true
           skip_api_build: false
+
+  github-release:
+    name: GitHub release
+    needs: [build, runtime-audit, deploy]
+    # Runs after a site deploy succeeds, or on its own when the site already has this version.
+    if: >-
+      always() && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      needs.build.outputs.github_release == 'true' && needs.runtime-audit.result == 'success' &&
+      (needs.deploy.result == 'success' || needs.deploy.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+
+      - name: Publish release with the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          sha=$(sha256sum ab-health-mcp.mcpb | cut -d' ' -f1)
+          printf 'Download ab-health-mcp.mcpb and open it in Claude Desktop to update in place. No uninstall required. Requires Chrome and Node >=22.19.\n\nSHA-256 of this file: %s\n\nSame version on the website: https://www.myaihealth.ca/api/download-latest\n' "$sha" > notes.md
+          gh release create "v$version" ab-health-mcp.mcpb --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$version" --notes-file notes.md --generate-notes --latest
 
   deploy-portal:
     name: Deploy Portal
