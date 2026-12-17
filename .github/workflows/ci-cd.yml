@@ -156,7 +156,7 @@ jobs:
           name: build
 
       - name: Upload .mcpb to Azure Blob Storage
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         with:
           inlineScript: |
             set -euo pipefail
@@ -239,7 +239,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Build and push portal image
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         with:
           inlineScript: |
             az acr build \
@@ -250,7 +250,7 @@ jobs:
               .
 
       - name: Deploy to Container App
-        uses: azure/cli@v2
+        uses: azure/cli@v3
         with:
           inlineScript: |
             az containerapp update \
